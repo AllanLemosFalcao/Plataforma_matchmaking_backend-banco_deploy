@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, Prisma } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
@@ -17,6 +17,7 @@ if (!JWT_SECRET) {
 }
 
 const prisma = new PrismaClient();
+const VERSAO_ATUAL_TERMOS = 'v1.0';
 
 export const register = async (req: Request, res: Response) => {
     try {
@@ -27,9 +28,33 @@ export const register = async (req: Request, res: Response) => {
             video_pitch_url, documento_canvas_url
         } = req.body;
 
-        const existingUser = await prisma.usuario.findUnique({ where: { email } });
+        // 1. Bloqueio obrigatório de consentimento LGPD
+        if (aceiteTermos !== true) {
+            return res.status(400).json({
+                error: 'É obrigatório ler e aceitar os Termos de Uso e a Política de Privacidade (LGPD) para criar uma conta.'
+            });
+        }
+
+        // 2. Validação estrita do papel (impede criação de conta 'admin' pela rota pública)
+        if (papel !== 'startup' && papel !== 'investidor') {
+            return res.status(400).json({
+                error: 'Papel inválido. Selecione startup ou investidor.'
+            });
+        }
+
+        if (!nome || !email || !senha) {
+            return res.status(400).json({
+                error: 'Nome, e-mail e senha são obrigatórios.'
+            });
+        }
+
+        const emailNormalizado = email.toLowerCase().trim();
+
+        const existingUser = await prisma.usuario.findUnique({
+            where: { email: emailNormalizado }
+        });
         if (existingUser) {
-            return res.status(400).json({ error: 'E-mail já cadastrado.' });
+            return res.status(409).json({ error: 'E-mail já cadastrado.' });
         }
 
         const senha_hash = await bcrypt.hash(senha, 10);
@@ -39,26 +64,34 @@ export const register = async (req: Request, res: Response) => {
             const usuario = await tx.usuario.create({
                 data: {
                     id_usuario: userId,
-                    nome,
-                    email,
+                    nome: nome.trim(),
+                    email: emailNormalizado,
                     senha_hash,
-                    tipo_usuario: papel as any,
+                    tipo_usuario: papel,
                     plano: 'basico',
                     foto_url: foto || null,
                 }
             });
 
-            if (aceiteTermos) {
-                await tx.consentimento_lgpd.create({
-                    data: {
+            // 3. Registro auditável separado para Termos de Uso e Política de Privacidade
+            await tx.consentimento_lgpd.createMany({
+                data: [
+                    {
                         id_consentimento: randomUUID(),
                         id_usuario: userId,
-                        tipo_consentimento: 'termos_e_privacidade',
-                        versao_termo: 'v1.0',
+                        tipo_consentimento: 'termos_de_uso',
+                        versao_termo: VERSAO_ATUAL_TERMOS,
+                        aceite: true
+                    },
+                    {
+                        id_consentimento: randomUUID(),
+                        id_usuario: userId,
+                        tipo_consentimento: 'politica_privacidade',
+                        versao_termo: VERSAO_ATUAL_TERMOS,
                         aceite: true
                     }
-                });
-            }
+                ]
+            });
 
             if (papel === 'startup') {
                 const id_startup = randomUUID();
@@ -66,7 +99,7 @@ export const register = async (req: Request, res: Response) => {
                     data: {
                         id_startup,
                         id_usuario: userId,
-                        nome_fantasia: nome,
+                        nome_fantasia: nome.trim(),
                         cidade: localizacao,
                         descricao,
                         estagio: mapearEstagioStartup(estagio),
@@ -160,10 +193,13 @@ export const register = async (req: Request, res: Response) => {
             });
         }
 
-        res.status(201).json(perfilRetorno);
+        return res.status(201).json(perfilRetorno);
     } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+            return res.status(409).json({ error: 'E-mail já cadastrado.' });
+        }
         console.error('Erro no cadastro:', error);
-        res.status(500).json({ error: 'Erro interno ao processar o cadastro.' });
+        return res.status(500).json({ error: 'Erro interno ao processar o cadastro.' });
     }
 };
 
@@ -171,8 +207,12 @@ export const login = async (req: Request, res: Response) => {
     try {
         const { email, senha } = req.body;
 
+        if (!email || !senha) {
+            return res.status(400).json({ error: 'E-mail e senha são obrigatórios.' });
+        }
+
         const usuario = await prisma.usuario.findUnique({
-            where: { email },
+            where: { email: email.toLowerCase().trim() },
             include: {
                 startup: { include: { startup_segmento: { include: { segmento: true } } } },
                 investidor: true
@@ -181,6 +221,13 @@ export const login = async (req: Request, res: Response) => {
 
         if (!usuario) {
             return res.status(404).json({ error: 'Usuário não encontrado.' });
+        }
+
+        // 4. Bloqueio de contas inativas ou suspensas conforme Termos de Uso
+        if (usuario.status && usuario.status !== 'ativo') {
+            return res.status(403).json({
+                error: 'Esta conta encontra-se inativa ou suspensa. Entre em contato com o suporte.'
+            });
         }
 
         const validPassword = await bcrypt.compare(senha, usuario.senha_hash);
@@ -244,9 +291,9 @@ export const login = async (req: Request, res: Response) => {
             });
         }
 
-        res.json(perfilBase);
+        return res.json(perfilBase);
     } catch (error) {
         console.error('Erro no login:', error);
-        res.status(500).json({ error: 'Erro ao fazer login' });
+        return res.status(500).json({ error: 'Erro ao fazer login' });
     }
 };

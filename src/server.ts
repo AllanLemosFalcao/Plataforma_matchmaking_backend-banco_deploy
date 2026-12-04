@@ -1,8 +1,11 @@
 import express from 'express';
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import jwt from 'jsonwebtoken';
+import swaggerUi from 'swagger-ui-express';
 import { Server } from 'socket.io';
 import routes from './routes';
 import { verificarParticipacaoMatch } from './controllers/mensagemController';
@@ -27,6 +30,14 @@ const io = new Server(server, {
 app.set('io', io);
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
+
+// Documentação Swagger UI (acessível em /api-docs)
+const swaggerPath = path.resolve(process.cwd(), 'src/swagger-output.json');
+if (fs.existsSync(swaggerPath)) {
+    const swaggerDocument = JSON.parse(fs.readFileSync(swaggerPath, 'utf-8'));
+    app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+}
+
 app.use('/api', routes);
 
 // Middleware de autenticação do Socket.IO (bloqueia conexões sem JWT válido)
