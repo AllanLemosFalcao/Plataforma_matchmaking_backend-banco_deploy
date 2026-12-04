@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
@@ -9,6 +10,11 @@ import {
     mapearEstagioInvestidor,
     mapearEstagioStartup
 } from '../utils/compatibilidade';
+
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+    throw new Error('ERRO CRÍTICO: Variável de ambiente JWT_SECRET não definida.');
+}
 
 const prisma = new PrismaClient();
 
@@ -115,7 +121,7 @@ export const register = async (req: Request, res: Response) => {
 
         const token = jwt.sign(
             { id: novoUsuario.id_usuario, tipo: novoUsuario.tipo_usuario },
-            process.env.JWT_SECRET || 'secret_padrao',
+            JWT_SECRET,
             { expiresIn: '1d' }
         );
 
@@ -184,7 +190,7 @@ export const login = async (req: Request, res: Response) => {
 
         const token = jwt.sign(
             { id: usuario.id_usuario, tipo: usuario.tipo_usuario },
-            process.env.JWT_SECRET || 'secret_padrao',
+            JWT_SECRET,
             { expiresIn: '1d' }
         );
 
