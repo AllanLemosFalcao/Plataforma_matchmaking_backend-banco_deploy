@@ -1,10 +1,35 @@
 import { Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, investidor_tipo_investidor } from '@prisma/client';
 import { AuthRequest } from '../middlewares/authMiddleware';
 import { randomUUID } from 'crypto';
 import { mapearEstagioInvestidor, mapearEstagioStartup } from '../utils/compatibilidade';
 
 const prisma = new PrismaClient();
+
+function normalizarListaParaTexto(valor: unknown): string | null {
+    if (!valor) return null;
+    if (Array.isArray(valor)) {
+        const limpo = valor.map((v) => String(v).trim()).filter(Boolean);
+        return limpo.length > 0 ? limpo.join(',') : null;
+    }
+    const texto = String(valor).trim();
+    return texto.length > 0 ? texto : null;
+}
+
+function normalizarUf(valor: unknown): string | null {
+    if (!valor) return null;
+    const uf = String(valor).trim().toUpperCase().slice(0, 2);
+    return uf.length === 2 ? uf : null;
+}
+
+function mapearTipoInvestidor(valor: unknown): investidor_tipo_investidor | undefined {
+    if (!valor) return undefined;
+    const norm = String(valor).trim().toLowerCase();
+    if (norm === 'anjo' || norm === 'vc' || norm === 'corporate' || norm === 'outro') {
+        return norm;
+    }
+    return undefined;
+}
 
 export const atualizarPerfil = async (req: AuthRequest, res: Response) => {
     try {
@@ -26,11 +51,13 @@ export const atualizarPerfil = async (req: AuthRequest, res: Response) => {
                 where: { id_usuario: usuarioId },
                 data: {
                     cidade: dados.localizacao,
+                    uf: normalizarUf(dados.uf),
                     descricao: dados.descricao,
                     estagio: mapearEstagioStartup(dados.estagio),
                     composicao_equipe: dados.composicaoEquipe,
                     mercado: dados.mercado,
                     modelo_negocio: dados.modeloNegocio,
+                    apoio_buscado: normalizarListaParaTexto(dados.apoioBuscado),
                     investimento_pretendido: dados.valorInvestimento,
                     participacao_oferecida: dados.participacaoOferecida,
                     video_pitch_url: dados.video_pitch_url || null,
@@ -55,11 +82,26 @@ export const atualizarPerfil = async (req: AuthRequest, res: Response) => {
                 });
             }
         } else if (usuarioAtualizado.tipo_usuario === 'investidor') {
+            const tipoInv = mapearTipoInvestidor(dados.tipoInvestidor);
+
             await prisma.investidor.update({
                 where: { id_usuario: usuarioId },
                 data: {
                     cidade: dados.localizacao,
+                    uf: normalizarUf(dados.uf),
+                    ...(tipoInv ? { tipo_investidor: tipoInv } : {}),
                     tese_investimento: dados.tese,
+                    alcance_geografico: dados.alcanceGeografico || 'nacional',
+                    modelos_interesse: normalizarListaParaTexto(dados.modelosInteresse),
+                    tipo_atuacao: normalizarListaParaTexto(dados.tipoAtuacao),
+                    equity_minimo:
+                        dados.equityMinimo !== undefined && dados.equityMinimo !== ''
+                            ? dados.equityMinimo
+                            : null,
+                    equity_maximo:
+                        dados.equityMaximo !== undefined && dados.equityMaximo !== ''
+                            ? dados.equityMaximo
+                            : null,
                     faixa_minima: dados.investimentoMinimo,
                     faixa_maxima: dados.investimentoMaximo
                 }

@@ -6,10 +6,53 @@ import {
     LIMITE_ADERENCIA_BASICO,
     LIMITE_MATCHES_BASICO,
     calcularScoreCompatibilidade,
+    desmapearEstagioInvestidor,
     desmapearEstagioStartup
 } from '../utils/compatibilidade';
 
 const prisma = new PrismaClient();
+
+function calcularScoreEntrePerfis(startup: any, investidor: any): number {
+    const segPrincipal =
+        startup.startup_segmento?.find((ss: any) => ss.principal) || startup.startup_segmento?.[0];
+    const segsSecundarios = (startup.startup_segmento || [])
+        .filter((ss: any) => ss.id_segmento !== segPrincipal?.id_segmento)
+        .map((ss: any) => ss.segmento.nome);
+
+    return calcularScoreCompatibilidade(
+        {
+            cidade: startup.cidade,
+            uf: startup.uf,
+            estagio: startup.estagio,
+            investimento_pretendido: startup.investimento_pretendido,
+            participacao_oferecida: startup.participacao_oferecida,
+            segmentoNome: segPrincipal ? segPrincipal.segmento.nome : 'Outro',
+            segmentosSecundarios: segsSecundarios,
+            modelo_negocio: startup.modelo_negocio,
+            mercado: startup.mercado,
+            descricao: startup.descricao,
+            apoio_buscado: startup.apoio_buscado,
+            composicao_equipe: startup.composicao_equipe,
+            video_pitch_url: startup.video_pitch_url,
+            documento_canvas_url: startup.documento_canvas_url
+        },
+        {
+            cidade: investidor.cidade,
+            uf: investidor.uf,
+            alcance_geografico: investidor.alcance_geografico,
+            tipo_investidor: investidor.tipo_investidor,
+            faixa_minima: investidor.faixa_minima,
+            faixa_maxima: investidor.faixa_maxima,
+            equity_minimo: investidor.equity_minimo,
+            equity_maximo: investidor.equity_maximo,
+            segmentosInteresse: (investidor.investidor_segmento || []).map((s: any) => s.segmento.nome),
+            estagiosPreferidosBanco: (investidor.investidor_estagio || []).map((e: any) => e.estagio),
+            modelos_interesse: investidor.modelos_interesse,
+            tipo_atuacao: investidor.tipo_atuacao,
+            tese_investimento: investidor.tese_investimento
+        }
+    );
+}
 
 async function contarMatchesAtivosUsuario(tipo: string, idRelacional: string): Promise<number> {
     return prisma.match_conexao.count({
@@ -26,6 +69,13 @@ async function garantirMatchEConversa(id_startup: string, id_investidor: string,
     });
 
     if (matchExistente) {
+        if (score !== undefined && matchExistente.score_compatibilidade === null) {
+            matchExistente = await prisma.match_conexao.update({
+                where: { id_match: matchExistente.id_match },
+                data: { score_compatibilidade: score }
+            });
+        }
+
         const conversaExistente = await prisma.conversa.findFirst({
             where: { id_match: matchExistente.id_match }
         });
@@ -109,23 +159,7 @@ export const criarInteresse = async (req: AuthRequest, res: Response) => {
         id_startup = startupAlvo.id_startup;
         id_investidor = investidorAlvo.id_investidor;
 
-        const segPrincipal =
-            startupAlvo.startup_segmento.find((ss) => ss.principal) || startupAlvo.startup_segmento[0];
-        const score = calcularScoreCompatibilidade(
-            {
-                cidade: startupAlvo.cidade,
-                estagio: startupAlvo.estagio,
-                investimento_pretendido: startupAlvo.investimento_pretendido,
-                segmentoNome: segPrincipal ? segPrincipal.segmento.nome : 'Outro'
-            },
-            {
-                cidade: investidorAlvo.cidade,
-                faixa_minima: investidorAlvo.faixa_minima,
-                faixa_maxima: investidorAlvo.faixa_maxima,
-                segmentosInteresse: investidorAlvo.investidor_segmento.map((s) => s.segmento.nome),
-                estagiosPreferidosBanco: investidorAlvo.investidor_estagio.map((e) => e.estagio)
-            }
-        );
+        const score = calcularScoreEntrePerfis(startupAlvo, investidorAlvo);
 
         // Regras do plano Gratuito (basico)
         if (usuarioLogado.plano !== 'premium') {
@@ -214,23 +248,49 @@ export const interessesPendentes = async (req: AuthRequest, res: Response) => {
                     status: 'pendente'
                 },
                 include: {
-                    investidor: { include: { usuario: true } }
+                    investidor: {
+                        include: {
+                            usuario: true,
+                            investidor_segmento: { include: { segmento: true } },
+                            investidor_estagio: true
+                        }
+                    }
                 }
             });
 
-            const perfis = pendentesRaw.map((p) => ({
-                id: p.investidor.id_usuario,
-                nome: p.investidor.usuario.nome,
-                email: p.investidor.usuario.email,
-                papel: 'investidor',
-                foto: p.investidor.usuario.foto_url || undefined,
-                localizacao: p.investidor.cidade || '',
-                tese: p.investidor.tese_investimento || '',
-                investimentoMinimo: Number(p.investidor.faixa_minima),
-                investimentoMaximo: Number(p.investidor.faixa_maxima),
-                segmentosInteresse: ['Outro'],
-                estagiosPreferidos: []
-            }));
+            const perfis = pendentesRaw.map((p) => {
+                const segs = p.investidor.investidor_segmento.map((s) => s.segmento.nome);
+                const ests = p.investidor.investidor_estagio.map((e) =>
+                    desmapearEstagioInvestidor(e.estagio)
+                );
+
+                return {
+                    id: p.investidor.id_usuario,
+                    nome: p.investidor.usuario.nome,
+                    email: p.investidor.usuario.email,
+                    papel: 'investidor',
+                    foto: p.investidor.usuario.foto_url || undefined,
+                    localizacao: p.investidor.cidade || '',
+                    uf: p.investidor.uf || '',
+                    tese: p.investidor.tese_investimento || '',
+                    tipoInvestidor: p.investidor.tipo_investidor,
+                    alcanceGeografico: p.investidor.alcance_geografico || 'nacional',
+                    modelosInteresse: p.investidor.modelos_interesse || '',
+                    tipoAtuacao: p.investidor.tipo_atuacao || '',
+                    equityMinimo:
+                        p.investidor.equity_minimo !== null
+                            ? Number(p.investidor.equity_minimo)
+                            : undefined,
+                    equityMaximo:
+                        p.investidor.equity_maximo !== null
+                            ? Number(p.investidor.equity_maximo)
+                            : undefined,
+                    investimentoMinimo: Number(p.investidor.faixa_minima),
+                    investimentoMaximo: Number(p.investidor.faixa_maxima),
+                    segmentosInteresse: segs.length ? segs : ['Outro'],
+                    estagiosPreferidos: ests
+                };
+            });
             return res.json(perfis);
         } else if (usuarioLogado.tipo_usuario === 'investidor' && usuarioLogado.investidor) {
             const pendentesRaw = await prisma.interesse.findMany({
@@ -240,7 +300,9 @@ export const interessesPendentes = async (req: AuthRequest, res: Response) => {
                     status: 'pendente'
                 },
                 include: {
-                    startup: { include: { usuario: true, startup_segmento: { include: { segmento: true } } } }
+                    startup: {
+                        include: { usuario: true, startup_segmento: { include: { segmento: true } } }
+                    }
                 }
             });
 
@@ -255,9 +317,12 @@ export const interessesPendentes = async (req: AuthRequest, res: Response) => {
                     papel: 'startup',
                     foto: p.startup.usuario.foto_url || undefined,
                     localizacao: p.startup.cidade || '',
+                    uf: p.startup.uf || '',
                     descricao: p.startup.descricao || '',
                     segmento: seg ? seg.segmento.nome : 'Outro',
                     estagio: desmapearEstagioStartup(p.startup.estagio),
+                    modeloNegocio: p.startup.modelo_negocio || '',
+                    apoioBuscado: p.startup.apoio_buscado || '',
                     valorInvestimento: Number(p.startup.investimento_pretendido),
                     participacaoOferecida: Number(p.startup.participacao_oferecida)
                 };
@@ -278,30 +343,41 @@ export const aceitarMatch = async (req: AuthRequest, res: Response) => {
 
         const { alvoId } = req.body;
 
+        const includePerfis = {
+            startup: { include: { startup_segmento: { include: { segmento: true } } } },
+            investidor: {
+                include: {
+                    investidor_segmento: { include: { segmento: true } },
+                    investidor_estagio: true
+                }
+            }
+        };
+
         const usuarioLogado = await prisma.usuario.findUnique({
             where: { id_usuario: req.usuarioId },
-            include: { startup: true, investidor: true }
+            include: includePerfis
         });
 
         const usuarioAlvo = await prisma.usuario.findUnique({
             where: { id_usuario: alvoId },
-            include: { startup: true, investidor: true }
+            include: includePerfis
         });
 
         if (!usuarioLogado || !usuarioAlvo) return res.status(404).json({ error: 'Usuário inválido' });
 
-        const id_startup =
-            usuarioLogado.tipo_usuario === 'startup'
-                ? usuarioLogado.startup?.id_startup
-                : usuarioAlvo.startup?.id_startup;
-        const id_investidor =
+        const startupPerfil =
+            usuarioLogado.tipo_usuario === 'startup' ? usuarioLogado.startup : usuarioAlvo.startup;
+        const investidorPerfil =
             usuarioLogado.tipo_usuario === 'investidor'
-                ? usuarioLogado.investidor?.id_investidor
-                : usuarioAlvo.investidor?.id_investidor;
+                ? usuarioLogado.investidor
+                : usuarioAlvo.investidor;
 
-        if (!id_startup || !id_investidor) {
+        if (!startupPerfil || !investidorPerfil) {
             return res.status(400).json({ error: 'Erro de mapeamento de IDs' });
         }
+
+        const id_startup = startupPerfil.id_startup;
+        const id_investidor = investidorPerfil.id_investidor;
 
         const matchJaExistia = await prisma.match_conexao.findFirst({
             where: { id_startup, id_investidor }
@@ -320,6 +396,8 @@ export const aceitarMatch = async (req: AuthRequest, res: Response) => {
             }
         }
 
+        const score = calcularScoreEntrePerfis(startupPerfil, investidorPerfil);
+
         await prisma.interesse.updateMany({
             where: {
                 id_startup,
@@ -329,7 +407,7 @@ export const aceitarMatch = async (req: AuthRequest, res: Response) => {
             data: { status: 'aceito' }
         });
 
-        const matchFinal = await garantirMatchEConversa(id_startup, id_investidor);
+        const matchFinal = await garantirMatchEConversa(id_startup, id_investidor, score);
 
         res.status(201).json({
             message: 'Match realizado com sucesso!',
@@ -363,7 +441,8 @@ export const listarMatches = async (req: AuthRequest, res: Response) => {
                     investidor: {
                         include: {
                             usuario: true,
-                            investidor_segmento: { include: { segmento: true } }
+                            investidor_segmento: { include: { segmento: true } },
+                            investidor_estagio: true
                         }
                     }
                 }
@@ -371,6 +450,10 @@ export const listarMatches = async (req: AuthRequest, res: Response) => {
 
             const formatado = matchesRaw.map((m) => {
                 const segs = m.investidor.investidor_segmento.map((s) => s.segmento.nome);
+                const ests = m.investidor.investidor_estagio.map((e) =>
+                    desmapearEstagioInvestidor(e.estagio)
+                );
+
                 return {
                     match: {
                         id: m.id_match,
@@ -384,11 +467,24 @@ export const listarMatches = async (req: AuthRequest, res: Response) => {
                         papel: 'investidor',
                         foto: m.investidor.usuario.foto_url || undefined,
                         localizacao: m.investidor.cidade || '',
+                        uf: m.investidor.uf || '',
                         tese: m.investidor.tese_investimento || '',
+                        tipoInvestidor: m.investidor.tipo_investidor,
+                        alcanceGeografico: m.investidor.alcance_geografico || 'nacional',
+                        modelosInteresse: m.investidor.modelos_interesse || '',
+                        tipoAtuacao: m.investidor.tipo_atuacao || '',
+                        equityMinimo:
+                            m.investidor.equity_minimo !== null
+                                ? Number(m.investidor.equity_minimo)
+                                : undefined,
+                        equityMaximo:
+                            m.investidor.equity_maximo !== null
+                                ? Number(m.investidor.equity_maximo)
+                                : undefined,
                         investimentoMinimo: Number(m.investidor.faixa_minima),
                         investimentoMaximo: Number(m.investidor.faixa_maxima),
                         segmentosInteresse: segs.length ? segs : ['Outro'],
-                        estagiosPreferidos: []
+                        estagiosPreferidos: ests
                     }
                 };
             });
@@ -423,9 +519,12 @@ export const listarMatches = async (req: AuthRequest, res: Response) => {
                         papel: 'startup',
                         foto: m.startup.usuario.foto_url || undefined,
                         localizacao: m.startup.cidade || '',
+                        uf: m.startup.uf || '',
                         descricao: m.startup.descricao || '',
                         segmento: seg ? seg.segmento.nome : 'Outro',
                         estagio: desmapearEstagioStartup(m.startup.estagio),
+                        modeloNegocio: m.startup.modelo_negocio || '',
+                        apoioBuscado: m.startup.apoio_buscado || '',
                         valorInvestimento: Number(m.startup.investimento_pretendido),
                         participacaoOferecida: Number(m.startup.participacao_oferecida)
                     }

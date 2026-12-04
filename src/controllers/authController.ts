@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { Request, Response } from 'express';
-import { PrismaClient, Prisma } from '@prisma/client';
+import { PrismaClient, Prisma, investidor_tipo_investidor } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
@@ -19,12 +19,40 @@ if (!JWT_SECRET) {
 const prisma = new PrismaClient();
 const VERSAO_ATUAL_TERMOS = 'v1.0';
 
+function normalizarListaParaTexto(valor: unknown): string | null {
+    if (!valor) return null;
+    if (Array.isArray(valor)) {
+        const limpo = valor.map((v) => String(v).trim()).filter(Boolean);
+        return limpo.length > 0 ? limpo.join(',') : null;
+    }
+    const texto = String(valor).trim();
+    return texto.length > 0 ? texto : null;
+}
+
+function normalizarUf(valor: unknown): string | null {
+    if (!valor) return null;
+    const uf = String(valor).trim().toUpperCase().slice(0, 2);
+    return uf.length === 2 ? uf : null;
+}
+
+function mapearTipoInvestidor(valor: unknown): investidor_tipo_investidor {
+    if (!valor) return 'outro';
+    const norm = String(valor).trim().toLowerCase();
+    if (norm === 'anjo' || norm === 'vc' || norm === 'corporate' || norm === 'outro') {
+        return norm;
+    }
+    return 'outro';
+}
+
 export const register = async (req: Request, res: Response) => {
     try {
         const {
-            papel, nome, email, senha, localizacao, foto, aceiteTermos,
-            descricao, segmento, estagio, composicaoEquipe, mercado, modeloNegocio, valorInvestimento, participacaoOferecida,
-            tese, segmentosInteresse, estagiosPreferidos, investimentoMinimo, investimentoMaximo,
+            papel, nome, email, senha, localizacao, uf, foto, aceiteTermos,
+            descricao, segmento, estagio, composicaoEquipe, mercado, modeloNegocio, apoioBuscado,
+            valorInvestimento, participacaoOferecida,
+            tese, tipoInvestidor, alcanceGeografico, modelosInteresse, tipoAtuacao,
+            equityMinimo, equityMaximo,
+            segmentosInteresse, estagiosPreferidos, investimentoMinimo, investimentoMaximo,
             video_pitch_url, documento_canvas_url
         } = req.body;
 
@@ -59,6 +87,11 @@ export const register = async (req: Request, res: Response) => {
 
         const senha_hash = await bcrypt.hash(senha, 10);
         const userId = randomUUID();
+        const ufNormalizada = normalizarUf(uf);
+        const apoioNormalizado = normalizarListaParaTexto(apoioBuscado);
+        const modelosNormalizados = normalizarListaParaTexto(modelosInteresse);
+        const atuacaoNormalizada = normalizarListaParaTexto(tipoAtuacao);
+        const tipoInvMapeado = mapearTipoInvestidor(tipoInvestidor);
 
         const novoUsuario = await prisma.$transaction(async (tx) => {
             const usuario = await tx.usuario.create({
@@ -101,12 +134,14 @@ export const register = async (req: Request, res: Response) => {
                         id_usuario: userId,
                         nome_fantasia: nome.trim(),
                         cidade: localizacao,
+                        uf: ufNormalizada,
                         descricao,
                         estagio: mapearEstagioStartup(estagio),
                         investimento_pretendido: valorInvestimento,
                         composicao_equipe: composicaoEquipe,
                         mercado,
                         modelo_negocio: modeloNegocio,
+                        apoio_buscado: apoioNormalizado,
                         participacao_oferecida: participacaoOferecida,
                         video_pitch_url: video_pitch_url || null,
                         documento_canvas_url: documento_canvas_url || null
@@ -127,10 +162,22 @@ export const register = async (req: Request, res: Response) => {
                         id_investidor,
                         id_usuario: userId,
                         cidade: localizacao,
+                        uf: ufNormalizada,
                         tese_investimento: tese,
+                        alcance_geografico: alcanceGeografico || 'nacional',
+                        modelos_interesse: modelosNormalizados,
+                        tipo_atuacao: atuacaoNormalizada,
+                        equity_minimo:
+                            equityMinimo !== undefined && equityMinimo !== '' && equityMinimo !== null
+                                ? equityMinimo
+                                : null,
+                        equity_maximo:
+                            equityMaximo !== undefined && equityMaximo !== '' && equityMaximo !== null
+                                ? equityMaximo
+                                : null,
                         faixa_minima: investimentoMinimo,
                         faixa_maxima: investimentoMaximo,
-                        tipo_investidor: 'outro'
+                        tipo_investidor: tipoInvMapeado
                     }
                 });
 
@@ -171,12 +218,14 @@ export const register = async (req: Request, res: Response) => {
         if (papel === 'startup') {
             Object.assign(perfilRetorno, {
                 localizacao,
+                uf: ufNormalizada || '',
                 descricao,
                 segmento,
                 estagio,
                 composicaoEquipe,
                 mercado,
                 modeloNegocio,
+                apoioBuscado: apoioNormalizado || '',
                 valorInvestimento: Number(valorInvestimento),
                 participacaoOferecida: Number(participacaoOferecida),
                 video_pitch_url,
@@ -185,7 +234,20 @@ export const register = async (req: Request, res: Response) => {
         } else if (papel === 'investidor') {
             Object.assign(perfilRetorno, {
                 localizacao,
+                uf: ufNormalizada || '',
                 tese,
+                tipoInvestidor: tipoInvMapeado,
+                alcanceGeografico: alcanceGeografico || 'nacional',
+                modelosInteresse: modelosNormalizados || '',
+                tipoAtuacao: atuacaoNormalizada || '',
+                equityMinimo:
+                    equityMinimo !== undefined && equityMinimo !== '' && equityMinimo !== null
+                        ? Number(equityMinimo)
+                        : undefined,
+                equityMaximo:
+                    equityMaximo !== undefined && equityMaximo !== '' && equityMaximo !== null
+                        ? Number(equityMaximo)
+                        : undefined,
                 segmentosInteresse: segmentosInteresse || [],
                 estagiosPreferidos: estagiosPreferidos || [],
                 investimentoMinimo: Number(investimentoMinimo),
@@ -258,6 +320,7 @@ export const login = async (req: Request, res: Response) => {
 
             Object.assign(perfilBase, {
                 localizacao: usuario.startup.cidade || '',
+                uf: usuario.startup.uf || '',
                 descricao: usuario.startup.descricao || '',
                 segmento: segPrincipal ? segPrincipal.segmento.nome : 'Outro',
                 estagio: desmapearEstagioStartup(usuario.startup.estagio),
@@ -265,6 +328,7 @@ export const login = async (req: Request, res: Response) => {
                 composicaoEquipe: usuario.startup.composicao_equipe || '',
                 mercado: usuario.startup.mercado || '',
                 modeloNegocio: usuario.startup.modelo_negocio || '',
+                apoioBuscado: usuario.startup.apoio_buscado || '',
                 participacaoOferecida: Number(usuario.startup.participacao_oferecida),
                 video_pitch_url: usuario.startup.video_pitch_url,
                 documento_canvas_url: usuario.startup.documento_canvas_url
@@ -283,7 +347,20 @@ export const login = async (req: Request, res: Response) => {
 
             Object.assign(perfilBase, {
                 localizacao: usuario.investidor.cidade || '',
+                uf: usuario.investidor.uf || '',
                 tese: usuario.investidor.tese_investimento || '',
+                tipoInvestidor: usuario.investidor.tipo_investidor,
+                alcanceGeografico: usuario.investidor.alcance_geografico || 'nacional',
+                modelosInteresse: usuario.investidor.modelos_interesse || '',
+                tipoAtuacao: usuario.investidor.tipo_atuacao || '',
+                equityMinimo:
+                    usuario.investidor.equity_minimo !== null
+                        ? Number(usuario.investidor.equity_minimo)
+                        : undefined,
+                equityMaximo:
+                    usuario.investidor.equity_maximo !== null
+                        ? Number(usuario.investidor.equity_maximo)
+                        : undefined,
                 investimentoMinimo: Number(usuario.investidor.faixa_minima),
                 investimentoMaximo: Number(usuario.investidor.faixa_maxima),
                 segmentosInteresse: arraySegmentos,
